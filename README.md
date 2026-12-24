@@ -1,6 +1,10 @@
 # Trader Performance vs Market Sentiment (Fear/Greed)
 ### Primetrade.ai — Yashvi Patodi
 
+**[Try it in your browser](https://yashvipatodi.github.io/Trader-Sentiment-Analysis/)**: leave out traders one
+by one, line the moods up with the wrong dates, and see which findings hold. The site is in `site/` and
+recomputes the results in JavaScript, tested against pandas.
+
 ---
 
 ## Setup & Run
