@@ -22,6 +22,8 @@ export default function App() {
     fetch(`${base}data/days.json`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(setData).catch(() => setFailed(true));
   }, []);
   useEffect(load, [load]);
+  // Fetch the phone menu's code now. Left alone, it is only fetched on the first tap, which feels broken on a slow connection.
+  useEffect(() => { import('@astryxdesign/core/MobileNav').then(m => m.MobileNav, () => {}); }, []);
   useEffect(() => {
     const close = () => setMenu(false);
     const mark = () => { moved.current = true; };
