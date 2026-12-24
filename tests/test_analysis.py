@@ -77,7 +77,6 @@ def test_readme_numbers(r):
     rest = daily[daily['trader'] != r['star']]
     held = 100 * a.without_each(r['opened'], 'opened_long')
     correlation = r['days']['correlation']
-    fear_days = daily.loc[daily['sentiment'] == 'Fear', 'date'].drop_duplicates()
     signed = lambda v: a.money(v) if v < 0 else f'+{a.money(v)}'
     claims = [
         f"| Mean PnL | {a.money(t.mean_pnl.Fear)} | {a.money(t.mean_pnl.Greed)} | {signed(a.gap(daily))} |",
@@ -92,8 +91,6 @@ def test_readme_numbers(r):
         f"lead by {a.money(a.consistency(rest)['later'])}", f"({held.min():+.1f} to {held.max():+.1f} points)",
         f"between {correlation.min():.2f} and {correlation.max():+.2f}",
         f"Only {(r['each'].Fear > r['each'].Greed).sum()} of the {len(r['each'])}",
-        f"{(daily.groupby('trader')['daily_pnl'].sum() > 0).sum()} of 32",
-        f"{fear_days.between('2025-02-01', '2025-04-30').sum()} of the {len(fear_days)} fear days",
         f"rank correlation {r['coins']['price'].corr(r['coins']['ratio'], method='spearman'):.2f}",
     ]
     flat = re.sub(r'\s+', ' ', readme)

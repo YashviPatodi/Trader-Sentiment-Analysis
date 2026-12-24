@@ -6,7 +6,7 @@ import Hunt from './sections/Hunt.jsx';
 import Each from './sections/Each.jsx';
 import Slide from './sections/Slide.jsx';
 import Broken from './sections/Broken.jsx';
-import Limits, {Footer} from './sections/Limits.jsx';
+import {Footer} from './sections/Footer.jsx';
 
 export const REPO = 'https://github.com/YashviPatodi/Trader-Sentiment-Analysis';
 const base = import.meta.env.BASE_URL;
@@ -56,7 +56,6 @@ export default function App() {
       <TopNavItem label="One by one" href="#each" />
       <TopNavItem label="Wrong dates" href="#slide" />
       <TopNavItem label="Corrections" href="#broken" />
-      <TopNavItem label="Limits" href="#limits" />
     </TopNav>
   );
   const state = {data, failed, onRetry: load};
@@ -67,7 +66,6 @@ export default function App() {
         <Each {...state} />
         <Slide {...state} />
         <Broken {...state} />
-        <Limits />
       </AppShell>
       <Footer />
     </>

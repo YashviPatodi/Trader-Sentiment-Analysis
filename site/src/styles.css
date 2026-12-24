@@ -58,7 +58,6 @@ h1 { font-size: clamp(5rem, 15.5vw, 13.5rem); line-height: .8; letter-spacing: -
 .fix table { width: 100%; border-collapse: collapse; } .fix th, .fix td { text-align: left; padding: 7px 16px 7px 0; border-bottom: 1px solid #c9541a; white-space: nowrap; font-weight: 600; } .fix td i { display: inline-block; width: calc(var(--v) * 1.1px); height: 16px; background: var(--ink); margin-right: 10px; vertical-align: -2px; } .fix td { font-weight: 400; }
 .pair { margin: 0; display: grid; gap: 18px; } .pair dt { font-weight: 600; } .pair dd { margin: 4px 0 0; display: flex; align-items: center; gap: 10px; } .pair i { height: 30px; min-width: 3px; } .pair .dark { background: var(--ink); } .pair .violet { background: #4a22b8; } .pair b { font: 800 1.75rem/1 var(--tall); }
 .fix-sum { border-top: 3px solid var(--ink); padding-top: 28px; font-size: 1.375rem; line-height: 1.45; padding-right: max(0px, 100% - 36em); font-weight: 500; }
-.limits { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 36px 56px; margin: 0; } .limits dt { font: 800 1.75rem/1 var(--tall); margin-bottom: 8px; } .limits dd { margin: 0; line-height: 1.55; color: var(--quiet); }
 .footer { background: var(--violet); color: #fff; padding: 32px 0; line-height: 1.6; } .footer a { color: #fff; }
 .scroll { overflow-x: auto; }
 .say:last-child { padding-bottom: 40px; }

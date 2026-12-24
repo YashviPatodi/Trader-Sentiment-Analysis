@@ -94,15 +94,6 @@ A fair test would fix the rule in advance and try it on traders and dates that p
 
 ---
 
-## Limits
-
-- **32 accounts, mostly profitable** (29 of 32), so they aren't typical traders.
-- **Fear came in clumps.** 54 of the 96 fear days fall between February and April 2025, so there are far fewer than 96 separate tests.
-- **Same-day association only.** Nothing here predicts the next day.
-- **A fill is not a trade.** One order can be filled in several pieces, and each piece counts.
-
----
-
 ## What changed from the first version
 
 | First version | Problem | Now |
