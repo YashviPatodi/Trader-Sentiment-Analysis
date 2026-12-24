@@ -2,624 +2,379 @@
 Primetrade.ai Internship Assignment
 Trader Performance vs Market Sentiment (Fear/Greed)
 Author: Yashvi Patodi
+
+Run:  python analysis.py              reads the two CSV files beside this script, saves the charts there too
+      python analysis.py --out DIR    saves the charts somewhere else
 """
 
-import pandas as pd
-import numpy as np
+import argparse
+from pathlib import Path
+
 import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
-import seaborn as sns
+import numpy as np
+import pandas as pd
 from scipy import stats
-import warnings
-warnings.filterwarnings('ignore')
-
-# ── Style ──────────────────────────────────────────────────────────────────────
-plt.rcParams.update({
-    'figure.facecolor': '#0f1117',
-    'axes.facecolor':   '#1a1d27',
-    'axes.edgecolor':   '#2e3145',
-    'axes.labelcolor':  '#c9d1e0',
-    'xtick.color':      '#8892a4',
-    'ytick.color':      '#8892a4',
-    'text.color':       '#c9d1e0',
-    'grid.color':       '#2e3145',
-    'grid.linewidth':   0.6,
-    'font.family':      'monospace',
-    'axes.titlesize':   11,
-    'axes.labelsize':   9,
-    'legend.fontsize':  8,
-    'figure.titlesize': 13,
-})
-
-FEAR_COLOR   = '#ef4444'
-GREED_COLOR  = '#22c55e'
-NEUTRAL_COLOR= '#f59e0b'
-ACC_COLOR    = '#818cf8'
-PALETTE = {'Fear': FEAR_COLOR, 'Greed': GREED_COLOR}
-
-OUT = '/home/claude/charts/'
-import os; os.makedirs(OUT, exist_ok=True)
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PART 1 — DATA PREPARATION
-# ══════════════════════════════════════════════════════════════════════════════
-
-print("=" * 60)
-print("PART 1 — DATA PREPARATION")
-print("=" * 60)
-
-# ── Load ──────────────────────────────────────────────────────────────────────
-fg_raw = pd.read_csv('/mnt/user-data/uploads/fear_greed_index.csv')
-tr_raw = pd.read_csv('/mnt/user-data/uploads/historical_data.csv')
-
-print(f"\n[Sentiment]  rows={fg_raw.shape[0]:,}  cols={fg_raw.shape[1]}")
-print(f"[Trades]     rows={tr_raw.shape[0]:,}  cols={tr_raw.shape[1]}")
-print(f"\nTrade columns: {tr_raw.columns.tolist()}")
-print(f"\nMissing (trades):\n{tr_raw.isnull().sum()[tr_raw.isnull().sum()>0]}")
-print(f"Duplicates (trades): {tr_raw.duplicated().sum()}")
-
-# ── Timestamp parsing ─────────────────────────────────────────────────────────
-tr_raw['date'] = pd.to_datetime(
-    tr_raw['Timestamp IST'], format='%d-%m-%Y %H:%M', dayfirst=True
-).dt.date
-tr_raw['date'] = pd.to_datetime(tr_raw['date'])
-
-fg_raw['date'] = pd.to_datetime(fg_raw['date'])
-
-# Collapse sentiment to binary: Fear / Greed (merge Extreme variants)
-def simplify_sentiment(s):
-    if 'Fear' in s:   return 'Fear'
-    if 'Greed' in s:  return 'Greed'
-    return 'Neutral'
-
-fg_raw['sentiment'] = fg_raw['classification'].apply(simplify_sentiment)
-fg = fg_raw[['date', 'sentiment', 'value']].copy()
-print(f"\nSentiment distribution:\n{fg['sentiment'].value_counts()}")
-
-# ── Leverage proxy ─────────────────────────────────────────────────────────────
-# Hyperliquid data has no explicit leverage column;
-# we derive it from |Start Position| / Size USD where Start Position ≠ 0
-tr_raw['leverage_proxy'] = np.where(
-    (tr_raw['Start Position'].abs() > 0) & (tr_raw['Size USD'] > 0),
-    (tr_raw['Size USD'] / tr_raw['Start Position'].abs()).clip(1, 100),
-    np.nan
-)
-
-# ── Long flag ─────────────────────────────────────────────────────────────────
-tr_raw['is_long'] = tr_raw['Side'].str.upper().isin(['BUY'])
-tr_raw['is_win']  = tr_raw['Closed PnL'] > 0
-
-# Filter to actual closing trades with PnL signal
-closing = tr_raw[tr_raw['Direction'].isin([
-    'Close Long', 'Close Short', 'Sell', 'Buy',
-    'Short > Long', 'Long > Short'
-])].copy()
-print(f"\nClosing trades for PnL analysis: {len(closing):,}")
-
-# ── Daily aggregation per account ─────────────────────────────────────────────
-daily = (
-    closing.groupby(['Account', 'date']).agg(
-        daily_pnl   = ('Closed PnL', 'sum'),
-        trade_count = ('Closed PnL', 'count'),
-        win_flag    = ('is_win', 'mean'),        # win rate
-        avg_size    = ('Size USD', 'mean'),
-        avg_leverage= ('leverage_proxy', 'mean'),
-        long_ratio  = ('is_long', 'mean'),
-    ).reset_index()
-)
-
-# ── Merge with sentiment ───────────────────────────────────────────────────────
-daily = daily.merge(fg[['date','sentiment','value']], on='date', how='inner')
-print(f"\nMerged daily records: {len(daily):,}")
-print(f"Date range: {daily['date'].min().date()} → {daily['date'].max().date()}")
-print(f"Unique accounts: {daily['Account'].nunique()}")
-print(f"Sentiment breakdown:\n{daily['sentiment'].value_counts()}")
-print(f"\nDaily PnL stats:\n{daily['daily_pnl'].describe().round(2)}")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PART 2 — ANALYSIS: FEAR vs GREED
-# ══════════════════════════════════════════════════════════════════════════════
-
-print("\n" + "=" * 60)
-print("PART 2 — FEAR vs GREED ANALYSIS")
-print("=" * 60)
-
-fg_only = daily[daily['sentiment'].isin(['Fear', 'Greed'])].copy()
-
-# ── Summary stats ─────────────────────────────────────────────────────────────
-summary = fg_only.groupby('sentiment').agg(
-    mean_pnl       = ('daily_pnl',    'mean'),
-    median_pnl     = ('daily_pnl',    'median'),
-    std_pnl        = ('daily_pnl',    'std'),
-    win_rate       = ('win_flag',     'mean'),
-    avg_trades     = ('trade_count',  'mean'),
-    avg_leverage   = ('avg_leverage', 'mean'),
-    avg_size       = ('avg_size',     'mean'),
-    avg_long_ratio = ('long_ratio',   'mean'),
-    n_obs          = ('daily_pnl',    'count'),
-).round(3)
-
-print("\nFear vs Greed Summary:")
-print(summary.T.to_string())
-
-# Mann-Whitney test (non-parametric, for skewed PnL)
-fear_pnl  = fg_only[fg_only['sentiment']=='Fear']['daily_pnl']
-greed_pnl = fg_only[fg_only['sentiment']=='Greed']['daily_pnl']
-stat, pval = stats.mannwhitneyu(fear_pnl, greed_pnl, alternative='two-sided')
-print(f"\nMann-Whitney U test (PnL Fear vs Greed): stat={stat:.0f}, p={pval:.4f}")
-print(f"Result: {'SIGNIFICANT' if pval < 0.05 else 'Not significant'} at α=0.05")
-
-# ── FIGURE 1: Fear vs Greed Overview ─────────────────────────────────────────
-fig, axes = plt.subplots(2, 3, figsize=(15, 9))
-fig.patch.set_facecolor('#0f1117')
-fig.suptitle('FEAR vs GREED — Performance & Behavior Overview', 
-             fontsize=13, fontweight='bold', color='white', y=1.01)
-
-metrics = [
-    ('mean_pnl',       'Mean Daily PnL ($)'),
-    ('win_rate',       'Win Rate'),
-    ('std_pnl',        'PnL Volatility (Std)'),
-    ('avg_trades',     'Avg Trades/Day'),
-    ('avg_leverage',   'Avg Leverage (proxy)'),
-    ('avg_long_ratio', 'Long Ratio'),
-]
-
-for ax, (col, label) in zip(axes.flat, metrics):
-    vals   = [summary.loc['Fear', col], summary.loc['Greed', col]]
-    colors = [FEAR_COLOR, GREED_COLOR]
-    bars = ax.bar(['Fear', 'Greed'], vals, color=colors, alpha=0.85, width=0.5)
-    ax.set_title(label, fontweight='bold')
-    ax.set_ylabel('')
-    for bar, v in zip(bars, vals):
-        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() * 1.02,
-                f'{v:.3f}', ha='center', va='bottom', fontsize=9, color='white')
-    ax.grid(axis='y', alpha=0.3)
-    ax.set_facecolor('#1a1d27')
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig1_fear_vs_greed_overview.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("\n[Saved] fig1_fear_vs_greed_overview.png")
-
-# ── FIGURE 2: PnL Distributions ───────────────────────────────────────────────
-fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-fig.patch.set_facecolor('#0f1117')
-fig.suptitle('Daily PnL Distribution: Fear vs Greed', fontsize=12, 
-             fontweight='bold', color='white')
-
-clip = (-5000, 5000)  # clip for visualisation only
-for ax, (sent, color) in zip(axes, [('Fear', FEAR_COLOR), ('Greed', GREED_COLOR)]):
-    data = fg_only[fg_only['sentiment']==sent]['daily_pnl'].clip(*clip)
-    ax.hist(data, bins=60, color=color, alpha=0.7, edgecolor='none')
-    ax.axvline(data.mean(), color='white', ls='--', lw=1.5, label=f'Mean: ${data.mean():.0f}')
-    ax.axvline(data.median(), color='yellow', ls=':', lw=1.5, label=f'Median: ${data.median():.0f}')
-    ax.set_title(f'{sent} Days', fontweight='bold', color=color)
-    ax.set_xlabel('Daily PnL ($)')
-    ax.set_ylabel('Count')
-    ax.legend()
-    ax.set_facecolor('#1a1d27')
-    ax.grid(alpha=0.3)
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig2_pnl_distributions.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("[Saved] fig2_pnl_distributions.png")
-
-# ── FIGURE 3: Behavior heatmap by sentiment ────────────────────────────────────
-fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-fig.patch.set_facecolor('#0f1117')
-fig.suptitle('Trader Behavior by Sentiment: Trade Frequency & Long Bias', 
-             fontsize=12, fontweight='bold', color='white')
-
-# Trade count boxplot
-ax = axes[0]
-data_box = [
-    fg_only[fg_only['sentiment']=='Fear']['trade_count'].clip(0, 30),
-    fg_only[fg_only['sentiment']=='Greed']['trade_count'].clip(0, 30)
-]
-bp = ax.boxplot(data_box, patch_artist=True, labels=['Fear', 'Greed'],
-                medianprops={'color': 'white', 'linewidth': 2})
-bp['boxes'][0].set_facecolor(FEAR_COLOR)
-bp['boxes'][1].set_facecolor(GREED_COLOR)
-for element in ['whiskers', 'caps', 'fliers']:
-    for patch in bp[element]: patch.set_color('#8892a4')
-ax.set_title('Trades per Day Distribution', fontweight='bold')
-ax.set_ylabel('Trade Count')
-ax.set_facecolor('#1a1d27')
-ax.grid(axis='y', alpha=0.3)
-
-# Long ratio
-ax = axes[1]
-sns.kdeplot(
-    data=fg_only[fg_only['sentiment']=='Fear'], x='long_ratio',
-    ax=ax, color=FEAR_COLOR, label='Fear', fill=True, alpha=0.3
-)
-sns.kdeplot(
-    data=fg_only[fg_only['sentiment']=='Greed'], x='long_ratio',
-    ax=ax, color=GREED_COLOR, label='Greed', fill=True, alpha=0.3
-)
-ax.axvline(0.5, color='white', ls='--', lw=1, alpha=0.5, label='Neutral (0.5)')
-ax.set_title('Long Ratio Distribution', fontweight='bold')
-ax.set_xlabel('Long Ratio (1=all long, 0=all short)')
-ax.legend()
-ax.set_facecolor('#1a1d27')
-ax.grid(alpha=0.3)
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig3_behavior_by_sentiment.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("[Saved] fig3_behavior_by_sentiment.png")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PART 3 — SEGMENTATION
-# ══════════════════════════════════════════════════════════════════════════════
-
-print("\n" + "=" * 60)
-print("PART 3 — TRADER SEGMENTATION")
-print("=" * 60)
-
-# ── Per-account aggregates (global, across all days) ──────────────────────────
-acct = daily.groupby('Account').agg(
-    total_pnl    = ('daily_pnl',    'sum'),
-    mean_pnl     = ('daily_pnl',    'mean'),
-    std_pnl      = ('daily_pnl',    'std'),
-    win_rate     = ('win_flag',     'mean'),
-    avg_trades   = ('trade_count',  'mean'),
-    avg_leverage = ('avg_leverage', 'mean'),
-    avg_size     = ('avg_size',     'mean'),
-    long_ratio   = ('long_ratio',   'mean'),
-    n_days       = ('daily_pnl',    'count'),
-).reset_index()
-
-acct['sharpe_proxy'] = acct['mean_pnl'] / acct['std_pnl'].replace(0, np.nan)
-
-# ── SEGMENT A: Leverage tiers ─────────────────────────────────────────────────
-lev_33 = acct['avg_leverage'].quantile(0.33)
-lev_66 = acct['avg_leverage'].quantile(0.66)
-def lev_seg(x):
-    if x <= lev_33:  return 'Low Lev'
-    if x <= lev_66:  return 'Mid Lev'
-    return 'High Lev'
-acct['lev_seg'] = acct['avg_leverage'].apply(lev_seg)
-
-# ── SEGMENT B: Trade frequency ────────────────────────────────────────────────
-freq_med = acct['avg_trades'].median()
-acct['freq_seg'] = np.where(acct['avg_trades'] >= freq_med, 'Frequent', 'Infrequent')
-
-# ── SEGMENT C: Consistency (Sharpe proxy) ─────────────────────────────────────
-sharpe_med = acct['sharpe_proxy'].median()
-acct['consistency_seg'] = np.where(
-    acct['sharpe_proxy'] >= sharpe_med, 'Consistent', 'Inconsistent'
-)
-
-print(f"\nLeverage thresholds: Low<={lev_33:.2f}, Mid<={lev_66:.2f}, High>{lev_66:.2f}")
-print(f"Frequency median threshold: {freq_med:.1f} trades/day")
-print(f"Sharpe median threshold: {sharpe_med:.3f}")
-
-seg_summary = acct.groupby('lev_seg')[['mean_pnl','win_rate','avg_trades','sharpe_proxy']].mean().round(3)
-print(f"\nLeverage Segments:\n{seg_summary}")
-
-seg_summary2 = acct.groupby('freq_seg')[['mean_pnl','win_rate','avg_leverage','sharpe_proxy']].mean().round(3)
-print(f"\nFrequency Segments:\n{seg_summary2}")
-
-# ── Merge segment labels back into daily ──────────────────────────────────────
-daily = daily.merge(
-    acct[['Account','lev_seg','freq_seg','consistency_seg']],
-    on='Account', how='left'
-)
-
-# Performance of segments under different sentiments
-seg_sent = daily[daily['sentiment'].isin(['Fear','Greed'])].groupby(
-    ['lev_seg','sentiment']
-).agg(mean_pnl=('daily_pnl','mean'), win_rate=('win_flag','mean')).round(3)
-print(f"\nLeverage Segment × Sentiment:\n{seg_sent}")
-
-# ── FIGURE 4: Segmentation Grid ───────────────────────────────────────────────
-fig = plt.figure(figsize=(16, 10))
-fig.patch.set_facecolor('#0f1117')
-fig.suptitle('TRADER SEGMENTATION ANALYSIS', fontsize=13, 
-             fontweight='bold', color='white', y=1.01)
-
-gs = gridspec.GridSpec(2, 3, figure=fig, hspace=0.45, wspace=0.35)
-
-# A1: Leverage seg — mean PnL
-ax = fig.add_subplot(gs[0, 0])
-seg_data = acct.groupby('lev_seg')['mean_pnl'].mean()
-order = ['Low Lev', 'Mid Lev', 'High Lev']
-colors_lev = ['#22c55e', '#f59e0b', '#ef4444']
-bars = ax.bar([o for o in order if o in seg_data.index],
-              [seg_data.get(o, 0) for o in order if o in seg_data.index],
-              color=colors_lev[:len(seg_data)], alpha=0.85)
-ax.set_title('Mean PnL by Leverage Tier', fontweight='bold')
-ax.set_ylabel('Mean Daily PnL ($)')
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-
-# A2: Leverage seg — win rate
-ax = fig.add_subplot(gs[0, 1])
-seg_data2 = acct.groupby('lev_seg')['win_rate'].mean()
-ax.bar([o for o in order if o in seg_data2.index],
-       [seg_data2.get(o, 0) for o in order if o in seg_data2.index],
-       color=colors_lev[:len(seg_data2)], alpha=0.85)
-ax.set_title('Win Rate by Leverage Tier', fontweight='bold')
-ax.set_ylabel('Win Rate')
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-
-# A3: Leverage tier × Sentiment
-ax = fig.add_subplot(gs[0, 2])
-pivot_lev = daily[daily['sentiment'].isin(['Fear','Greed'])].groupby(
-    ['lev_seg','sentiment'])['daily_pnl'].mean().unstack('sentiment')
-x = np.arange(len(pivot_lev.index))
-w = 0.35
-ax.bar(x - w/2, pivot_lev.get('Fear', 0), w, color=FEAR_COLOR, alpha=0.85, label='Fear')
-ax.bar(x + w/2, pivot_lev.get('Greed', 0), w, color=GREED_COLOR, alpha=0.85, label='Greed')
-ax.set_xticks(x); ax.set_xticklabels(pivot_lev.index, fontsize=8)
-ax.set_title('Leverage Tier PnL by Sentiment', fontweight='bold')
-ax.set_ylabel('Mean Daily PnL ($)')
-ax.legend()
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-
-# B1: Freq seg — PnL boxplot
-ax = fig.add_subplot(gs[1, 0])
-freq_data = [
-    daily[(daily['freq_seg']=='Frequent') & (daily['sentiment'].isin(['Fear','Greed']))]['daily_pnl'].clip(-3000,3000),
-    daily[(daily['freq_seg']=='Infrequent') & (daily['sentiment'].isin(['Fear','Greed']))]['daily_pnl'].clip(-3000,3000),
-]
-bp = ax.boxplot(freq_data, patch_artist=True, labels=['Frequent','Infrequent'],
-                medianprops={'color':'white','linewidth':2})
-bp['boxes'][0].set_facecolor('#818cf8')
-bp['boxes'][1].set_facecolor('#f59e0b')
-for el in ['whiskers','caps','fliers']:
-    for p in bp[el]: p.set_color('#8892a4')
-ax.set_title('Daily PnL: Freq vs Infrequent Traders', fontweight='bold')
-ax.set_ylabel('Daily PnL ($)')
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-
-# B2: Consistency — Sharpe by sentiment
-ax = fig.add_subplot(gs[1, 1])
-cons_sent = daily[daily['sentiment'].isin(['Fear','Greed'])].groupby(
-    ['consistency_seg','sentiment'])['daily_pnl'].mean().unstack('sentiment')
-x = np.arange(len(cons_sent.index))
-ax.bar(x - w/2, cons_sent.get('Fear', 0), w, color=FEAR_COLOR, alpha=0.85, label='Fear')
-ax.bar(x + w/2, cons_sent.get('Greed', 0), w, color=GREED_COLOR, alpha=0.85, label='Greed')
-ax.set_xticks(x); ax.set_xticklabels(cons_sent.index, fontsize=8)
-ax.set_title('Consistent vs Inconsistent: PnL by Sentiment', fontweight='bold')
-ax.set_ylabel('Mean Daily PnL ($)')
-ax.legend()
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-
-# B3: Scatter — Sharpe vs Avg Leverage
-ax = fig.add_subplot(gs[1, 2])
-sc = ax.scatter(acct['avg_leverage'].fillna(0), acct['sharpe_proxy'].fillna(0),
-                c=acct['mean_pnl'], cmap='RdYlGn', alpha=0.85, s=80,
-                vmin=-500, vmax=500)
-plt.colorbar(sc, ax=ax, label='Mean PnL ($)')
-ax.set_title('Sharpe Proxy vs Avg Leverage', fontweight='bold')
-ax.set_xlabel('Avg Leverage (proxy)')
-ax.set_ylabel('Sharpe Proxy')
-ax.set_facecolor('#1a1d27'); ax.grid(alpha=0.3)
-
-plt.savefig(f'{OUT}fig4_segmentation.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("\n[Saved] fig4_segmentation.png")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PART 4 — INSIGHTS (quant-grade)
-# ══════════════════════════════════════════════════════════════════════════════
-
-print("\n" + "=" * 60)
-print("PART 4 — KEY INSIGHTS")
-print("=" * 60)
-
-# Insight 1: Win rate delta Fear vs Greed
-wr_fear  = summary.loc['Fear',  'win_rate']
-wr_greed = summary.loc['Greed', 'win_rate']
-print(f"\nInsight 1 — Win Rate: Fear={wr_fear:.3f}  Greed={wr_greed:.3f}  Δ={wr_greed-wr_fear:+.3f}")
-
-# Insight 2: PnL volatility
-vol_fear  = summary.loc['Fear',  'std_pnl']
-vol_greed = summary.loc['Greed', 'std_pnl']
-print(f"Insight 2 — PnL Volatility: Fear={vol_fear:.1f}  Greed={vol_greed:.1f}  Δ={vol_greed-vol_fear:+.1f}")
-
-# Insight 3: High-leverage traders — asymmetric drawdown under Fear
-hl = daily[(daily['lev_seg']=='High Lev') & (daily['sentiment']=='Fear')]['daily_pnl']
-ll = daily[(daily['lev_seg']=='Low Lev')  & (daily['sentiment']=='Fear')]['daily_pnl']
-print(f"Insight 3 — High Lev (Fear) mean PnL={hl.mean():.1f}  Low Lev (Fear)={ll.mean():.1f}")
-
-# Insight 4: Long bias during Greed
-lr_fear  = summary.loc['Fear',  'avg_long_ratio']
-lr_greed = summary.loc['Greed', 'avg_long_ratio']
-print(f"Insight 4 — Long Ratio: Fear={lr_fear:.3f}  Greed={lr_greed:.3f}")
-
-# Insight 5: Consistent traders during Fear
-cons_fear = daily[(daily['consistency_seg']=='Consistent') & (daily['sentiment']=='Fear')]['daily_pnl'].mean()
-inco_fear = daily[(daily['consistency_seg']=='Inconsistent') & (daily['sentiment']=='Fear')]['daily_pnl'].mean()
-print(f"Insight 5 — Consistent vs Inconsistent on Fear days: {cons_fear:.1f} vs {inco_fear:.1f}")
-
-# ── FIGURE 5: Sentiment index value vs aggregate PnL over time ────────────────
-# Aggregate daily PnL across all accounts per day
-daily_total = daily.groupby('date').agg(
-    total_pnl = ('daily_pnl', 'sum'),
-    sentiment = ('sentiment', 'first'),
-    fg_value  = ('value', 'first'),
-).reset_index()
-
-fig, axes = plt.subplots(3, 1, figsize=(16, 10), sharex=True)
-fig.patch.set_facecolor('#0f1117')
-fig.suptitle('TIME-SERIES: Fear/Greed Index vs Aggregate Trader PnL', 
-             fontsize=13, fontweight='bold', color='white')
-
-# Panel 1: Fear/Greed value
-ax = axes[0]
-colors_ts = daily_total['sentiment'].map({'Fear': FEAR_COLOR, 'Greed': GREED_COLOR, 'Neutral': NEUTRAL_COLOR})
-ax.bar(daily_total['date'], daily_total['fg_value'], color=colors_ts, alpha=0.7, width=1)
-ax.set_ylabel('F/G Index Value')
-ax.set_title('Fear/Greed Index', fontweight='bold')
-ax.set_facecolor('#1a1d27'); ax.grid(alpha=0.3)
-ax.axhline(50, color='white', ls='--', lw=0.8, alpha=0.4)
-
-# Panel 2: Aggregate PnL
-ax = axes[1]
-pos_mask = daily_total['total_pnl'] >= 0
-ax.fill_between(daily_total['date'], daily_total['total_pnl'].clip(-1e5, 1e5),
-                where=pos_mask, color=GREED_COLOR, alpha=0.5, label='Profit')
-ax.fill_between(daily_total['date'], daily_total['total_pnl'].clip(-1e5, 1e5),
-                where=~pos_mask, color=FEAR_COLOR, alpha=0.5, label='Loss')
-ax.set_ylabel('Total PnL ($)')
-ax.set_title('Aggregate Daily PnL (all traders)', fontweight='bold')
-ax.legend(loc='upper left')
-ax.set_facecolor('#1a1d27'); ax.grid(alpha=0.3)
-
-# Panel 3: Rolling correlation
-window = 30
-merged_roll = daily_total[['fg_value','total_pnl']].rolling(window).corr().unstack()['fg_value']['total_pnl']
-ax = axes[2]
-ax.plot(daily_total['date'], merged_roll.values, color=ACC_COLOR, lw=1.5)
-ax.axhline(0, color='white', ls='--', lw=0.8, alpha=0.4)
-ax.set_ylabel('Rolling Corr (30d)')
-ax.set_title('30-Day Rolling Correlation: F/G Index vs Agg PnL', fontweight='bold')
-ax.set_xlabel('Date')
-ax.set_facecolor('#1a1d27'); ax.grid(alpha=0.3)
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig5_timeseries.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("\n[Saved] fig5_timeseries.png")
-
-# ── FIGURE 6: Coin-level breakdown ───────────────────────────────────────────
-coin_daily = closing.copy()
-coin_daily['date'] = pd.to_datetime(
-    coin_daily['Timestamp IST'], format='%d-%m-%Y %H:%M', dayfirst=True
-).dt.floor('D')
-coin_daily = coin_daily.merge(fg[['date','sentiment']], on='date', how='inner')
-
-top_coins = coin_daily.groupby('Coin')['Closed PnL'].count().nlargest(6).index.tolist()
-coin_sent = (
-    coin_daily[coin_daily['Coin'].isin(top_coins) & coin_daily['sentiment'].isin(['Fear','Greed'])]
-    .groupby(['Coin','sentiment'])['Closed PnL'].mean().unstack('sentiment').fillna(0)
-)
-
-fig, ax = plt.subplots(figsize=(12, 5))
-fig.patch.set_facecolor('#0f1117')
-x = np.arange(len(coin_sent.index))
-w = 0.35
-if 'Fear' in coin_sent.columns:
-    ax.bar(x - w/2, coin_sent['Fear'], w, color=FEAR_COLOR, alpha=0.85, label='Fear')
-if 'Greed' in coin_sent.columns:
-    ax.bar(x + w/2, coin_sent['Greed'], w, color=GREED_COLOR, alpha=0.85, label='Greed')
-ax.set_xticks(x); ax.set_xticklabels(coin_sent.index, rotation=15, fontsize=9)
-ax.set_title('Mean Trade PnL by Coin × Sentiment', fontweight='bold', color='white')
-ax.set_ylabel('Mean PnL per Trade ($)')
-ax.legend()
-ax.set_facecolor('#1a1d27'); ax.grid(axis='y', alpha=0.3)
-ax.axhline(0, color='white', lw=0.8, alpha=0.5)
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig6_coin_sentiment.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("[Saved] fig6_coin_sentiment.png")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PART 5 — ACTIONABLE STRATEGY RULES
-# ══════════════════════════════════════════════════════════════════════════════
-
-print("\n" + "=" * 60)
-print("PART 5 — STRATEGY RECOMMENDATIONS")
-print("=" * 60)
-
-rules = """
-RULE 1 — Sentiment-Gated Leverage Control
-  Condition : Fear/Greed index < 40  →  sentiment = Fear
-  Action    : Cap leverage at 3×–5× for all positions
-  Rationale : High-leverage traders lose disproportionately on Fear days.
-              PnL volatility spikes +{:.0f}% vs Greed days.
-              Low-leverage traders show the smallest drawdowns during Fear.
-
-RULE 2 — Long-Bias Reduction on Fear Days  
-  Condition : Fear day AND portfolio long_ratio > 0.6
-  Action    : Rebalance toward 50/50 long/short or add short hedges
-  Rationale : Traders maintain a bullish long bias ({:.1%}) even during Fear,
-              creating directional exposure precisely when downward pressure peaks.
-              Systematic short/hedge overlay during Fear reduces tail risk.
-
-RULE 3 — Trade Frequency Filter for Inconsistent Traders
-  Condition : Inconsistent performer (low Sharpe) AND Fear day
-  Action    : Reduce trade frequency by ≥ 50%; stick to highest-conviction setups only
-  Rationale : Inconsistent traders underperform Consistent peers by ${:.0f}/day on Fear days.
-              Overtrading during uncertainty amplifies losses; selective execution
-              preserves capital.
-""".format(
-    100*(vol_fear - vol_greed)/max(vol_greed, 1),
-    lr_fear,
-    cons_fear - inco_fear
-)
-print(rules)
-
-# ── FIGURE 7: Strategy Decision Matrix ───────────────────────────────────────
-fig, ax = plt.subplots(figsize=(13, 5))
-fig.patch.set_facecolor('#0f1117')
-ax.set_facecolor('#0f1117')
-ax.axis('off')
-
-table_data = [
-    ['RULE', 'SENTIMENT', 'TRADER TYPE', 'ACTION', 'EXPECTED OUTCOME'],
-    ['1 — Leverage Cap', 'Fear (FG<40)', 'High Lev Segment', 
-     'Cap leverage ≤ 5×', 'Reduce max drawdown'],
-    ['2 — Short Hedge', 'Fear', 'Long-biased (>60%)', 
-     'Add short overlay', 'Neutralise directional risk'],
-    ['3 — Freq Filter', 'Fear', 'Inconsistent Sharpe', 
-     'Trade ≥50% fewer signals', 'Preserve capital'],
-]
-
-colors_tbl = [
-    ['#2e3145']*5,
-    [FEAR_COLOR+'33', FEAR_COLOR+'33', '#1a1d27', '#1a1d27', '#1a1d27'],
-    [FEAR_COLOR+'33', FEAR_COLOR+'33', '#1a1d27', '#1a1d27', '#1a1d27'],
-    [FEAR_COLOR+'33', FEAR_COLOR+'33', '#1a1d27', '#1a1d27', '#1a1d27'],
-]
-
-tbl = ax.table(
-    cellText=table_data[1:],
-    colLabels=table_data[0],
-    cellLoc='center',
-    loc='center',
-    cellColours=colors_tbl[1:],
-    colColours=colors_tbl[0],
-)
-tbl.auto_set_font_size(False)
-tbl.set_fontsize(9)
-tbl.scale(1.2, 2.5)
-
-for (row, col), cell in tbl.get_celld().items():
-    cell.set_edgecolor('#2e3145')
-    cell.set_text_props(color='white')
-
-ax.set_title('ACTIONABLE STRATEGY RULES — Summary Matrix', 
-             fontweight='bold', color='white', fontsize=12, pad=20)
-
-plt.tight_layout()
-plt.savefig(f'{OUT}fig7_strategy_matrix.png', dpi=150, bbox_inches='tight',
-            facecolor='#0f1117')
-plt.close()
-print("[Saved] fig7_strategy_matrix.png")
-
-# ── Summary Table Output ───────────────────────────────────────────────────────
-print("\n" + "="*60)
-print("FINAL SUMMARY TABLE")
-print("="*60)
-print(summary[['mean_pnl','median_pnl','std_pnl','win_rate',
-               'avg_trades','avg_leverage','avg_long_ratio','n_obs']].T.to_string())
-
-print("\n✓ All figures saved to:", OUT)
-print("✓ Analysis complete.")
+
+HERE = Path(__file__).resolve().parent
+FEAR_COLOR, GREED_COLOR, NEUTRAL_COLOR, ACC_COLOR = '#ef4444', '#22c55e', '#f59e0b', '#818cf8'
+STYLE = {
+    'figure.facecolor': '#0f1117', 'savefig.facecolor': '#0f1117', 'axes.facecolor': '#1a1d27',
+    'axes.edgecolor': '#2e3145', 'axes.labelcolor': '#c9d1e0', 'xtick.color': '#8892a4', 'ytick.color': '#8892a4',
+    'text.color': '#c9d1e0', 'grid.color': '#2e3145', 'grid.linewidth': 0.6, 'axes.grid': True, 'axes.axisbelow': True,
+    'font.family': 'monospace', 'axes.titlesize': 11, 'axes.titleweight': 'bold', 'axes.labelsize': 9,
+    'legend.fontsize': 8, 'figure.titlesize': 13, 'figure.titleweight': 'bold',
+}
+
+# Every direction that ends or trades a holding. "Buy" is a spot purchase: it is
+# part of a trader's activity but can never book a profit or a loss.
+CLOSING = ['Close Long', 'Close Short', 'Sell', 'Buy', 'Short > Long', 'Long > Short']
+OPENING = ['Open Long', 'Open Short']
+
+
+# ══ PART 1: DATA PREPARATION ═════════════════════════════════════════════════
+
+def trade_dates(trades, utc=False):
+    when = pd.to_datetime(trades['Timestamp IST'], format='%d-%m-%Y %H:%M')
+    return (when - pd.Timedelta(hours=5, minutes=30) if utc else when).dt.normalize()
+
+
+def load(folder=HERE, utc=False):
+    """Fills with a date, and the daily index. Dates are Indian time unless utc is set."""
+    fg = pd.read_csv(Path(folder) / 'fear_greed_index.csv', parse_dates=['date'])
+    fg['sentiment'] = np.select(
+        [fg['classification'].str.contains('Fear'), fg['classification'].str.contains('Greed')], ['Fear', 'Greed'], 'Neutral')
+    trades = pd.read_csv(Path(folder) / 'historical_data.csv')
+    trades['date'] = trade_dates(trades, utc)
+    return trades, fg[['date', 'sentiment', 'value']]
+
+
+def daily_table(trades, fg):
+    """One row per trader per day, with traders numbered in the order they first appear."""
+    closing = trades[trades['Direction'].isin(CLOSING)]
+    keys = ['Account', 'date']
+    daily = closing.groupby(keys).agg(daily_pnl=('Closed PnL', 'sum'), fills=('Closed PnL', 'size'), avg_size=('Size USD', 'mean'))
+    # A win rate only makes sense over fills that could win or lose.
+    can_win = closing[closing['Direction'] != 'Buy']
+    daily['win_rate'] = (can_win['Closed PnL'] > 0).groupby([can_win[k] for k in keys]).mean()
+    daily = daily.reset_index().merge(fg, on='date')
+    first = daily.groupby('Account')['date'].min().reset_index().sort_values(['date', 'Account'])['Account']
+    daily['trader'] = daily['Account'].map({a: i + 1 for i, a in enumerate(first)})
+    return daily.sort_values(['date', 'trader']).reset_index(drop=True)
+
+
+def opened_long(trades, fg, daily):
+    """Share of the money in newly opened positions that bet on a rise, per trader per day.
+
+    Only opening trades show a choice of direction. Side == BUY does not: closing a short is also a buy.
+    """
+    opening = trades[trades['Direction'].isin(OPENING)]
+    opening = opening.assign(long=opening['Size USD'].where(opening['Direction'] == 'Open Long', 0))
+    share = opening.groupby(['Account', 'date'])[['long', 'Size USD']].sum().query('`Size USD` > 0')
+    share = (share['long'] / share['Size USD']).rename('opened_long').reset_index().merge(fg, on='date')
+    share['trader'] = share['Account'].map(daily.groupby('Account')['trader'].first())
+    return share
+
+
+# ══ PART 2: FEAR vs GREED ════════════════════════════════════════════════════
+
+def summarise(daily, opened):
+    table = daily.groupby('sentiment').agg(
+        mean_pnl=('daily_pnl', 'mean'), median_pnl=('daily_pnl', 'median'), std_pnl=('daily_pnl', 'std'),
+        win_rate=('win_rate', 'mean'), fills_per_day=('fills', 'mean'), trader_days=('daily_pnl', 'size'))
+    table['opened_long'] = opened.groupby('sentiment')['opened_long'].mean()
+    return table.loc[['Fear', 'Greed']]
+
+
+def gap(frame, column='daily_pnl', how='mean'):
+    """Fear days minus greed days."""
+    by = frame.groupby('sentiment')[column].agg(how)
+    return by['Fear'] - by['Greed']
+
+
+# ══ PART 3: DOES THE GAP HOLD UP? ════════════════════════════════════════════
+
+def without_each(daily, column='daily_pnl'):
+    """The gap again with each trader left out in turn."""
+    return pd.Series({t: gap(daily[daily['trader'] != t], column) for t in sorted(daily['trader'].unique())})
+
+
+def per_trader(daily):
+    """Each trader's own average in the two moods, for those who traded in both."""
+    return daily.pivot_table(index='trader', columns='sentiment', values='daily_pnl')[['Fear', 'Greed']].dropna()
+
+
+def wrong_dates(frame, column='daily_pnl'):
+    """The gap for every way of sliding the mood calendar along the active days. Entry 0 is the true one.
+
+    Sliding keeps the moods in their real clumps, which shuffling single days would not.
+    """
+    days = frame.groupby('date').agg(total=(column, 'sum'), n=(column, 'size'), mood=('sentiment', 'first'))
+    total, n, mood = days['total'].to_numpy(), days['n'].to_numpy(), days['mood'].to_numpy()
+
+    def slid(k):
+        m = np.roll(mood, k)
+        fear, greed = m == 'Fear', m == 'Greed'
+        return total[fear].sum() / n[fear].sum() - total[greed].sum() / n[greed].sum()
+    return np.array([slid(k) for k in range(len(days))])
+
+
+def resample_traders(daily, rounds=5000, seed=0):
+    """95% range for the gap if a different set of traders had been drawn from the same pool."""
+    parts = daily.pivot_table(index='trader', columns='sentiment', values='daily_pnl', aggfunc=['sum', 'size'], fill_value=0)
+    draw = np.random.default_rng(seed).integers(0, len(parts), (rounds, len(parts)))
+    mean = {m: parts[('sum', m)].to_numpy()[draw].sum(1) / parts[('size', m)].to_numpy()[draw].sum(1) for m in ('Fear', 'Greed')}
+    return np.percentile(mean['Fear'] - mean['Greed'], [2.5, 97.5])
+
+
+def consistency(daily):
+    """Extra profit of "consistent" traders on fear days, labelled two ways.
+
+    same : labelled and scored on the same days, which builds in a gap
+    later: labelled on the first half of each trader's days, scored on the second half
+    """
+    turn = daily.groupby('trader').cumcount()
+    second = turn >= daily.groupby('trader')['daily_pnl'].transform('size') / 2
+
+    def label(frame):
+        by = frame.groupby('trader')['daily_pnl']
+        score = by.mean() / by.std()
+        return score >= score.median()
+
+    def edge(frame, consistent):
+        fear = frame[frame['sentiment'] == 'Fear']
+        picked = fear['trader'].map(consistent).astype(bool)
+        return fear.loc[picked, 'daily_pnl'].mean() - fear.loc[~picked, 'daily_pnl'].mean()
+    return {'same': edge(daily, label(daily)), 'later': edge(daily[second], label(daily[~second]))}
+
+
+def leverage_proxy(trades, fewest=300):
+    """Why Size USD / |Start Position| is not leverage: Start Position is a number of coins.
+
+    Dollars / coins held = price x share of the position traded, so the result follows the coin's price.
+    Returns, per coin, the median price, the median ratio and the median proxy (the ratio limited to 1-100).
+    """
+    closing = trades[trades['Direction'].isin(CLOSING) & (trades['Start Position'] != 0) & (trades['Size USD'] > 0)]
+    ratio = closing['Size USD'] / closing['Start Position'].abs()
+    coins = closing.assign(ratio=ratio, proxy=ratio.clip(1, 100)).groupby('Coin').agg(
+        price=('Execution Price', 'median'), ratio=('ratio', 'median'), proxy=('proxy', 'median'), fills=('proxy', 'size'))
+    return coins[(coins['fills'] >= fewest) & ~coins.index.str.startswith('@')].sort_values('price')
+
+
+def rolling_correlation(daily, window=30):
+    days = daily.groupby('date').agg(total_pnl=('daily_pnl', 'sum'), value=('value', 'first'), sentiment=('sentiment', 'first'))
+    days['correlation'] = days['value'].rolling(window).corr(days['total_pnl'])
+    return days
+
+
+# ══ PART 4: CHARTS ═══════════════════════════════════════════════════════════
+
+def money(v, _=None):
+    return f"{'-' if v < 0 else ''}${abs(v):,.0f}"
+
+
+def bar_pair(ax, values, title, text):
+    bars = ax.bar(['Fear', 'Greed'], values, color=[FEAR_COLOR, GREED_COLOR], alpha=0.85, width=0.5)
+    ax.bar_label(bars, [text(v) for v in values], padding=3, color='white', fontsize=9)
+    ax.set_title(title)
+    ax.margins(y=0.15)
+
+
+def fig_overview(table):
+    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
+    fig.suptitle('FEAR vs GREED: average trader-day')
+    percent = lambda v: f'{v:.1%}'
+    for ax, (column, title, text) in zip(axes.flat, [
+            ('mean_pnl', 'Mean daily PnL', money), ('median_pnl', 'Median daily PnL', money), ('std_pnl', 'PnL standard deviation', money),
+            ('win_rate', 'Win rate (closing fills)', percent), ('fills_per_day', 'Fills per day', '{:.1f}'.format),
+            ('opened_long', 'New money opened long', percent)]):
+        bar_pair(ax, table[column], title, text)
+    return fig
+
+
+def fig_distributions(daily):
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    fig.suptitle('Daily PnL per trader (days beyond ±$5,000 are stacked in the end bars)')
+    for ax, mood, color in zip(axes, ('Fear', 'Greed'), (FEAR_COLOR, GREED_COLOR)):
+        pnl = daily.loc[daily['sentiment'] == mood, 'daily_pnl']
+        ax.hist(pnl.clip(-5000, 5000), bins=60, color=color, alpha=0.7)
+        ax.axvline(pnl.median(), color='yellow', ls=':', lw=1.5, label=f'Median {money(pnl.median())}')
+        ax.plot([], [], ' ', label=f'Mean {money(pnl.mean())} (off the chart)')
+        ax.set(title=f'{mood} days', xlabel='Daily PnL ($)', ylabel='Trader-days')
+        ax.legend()
+    return fig
+
+
+def fig_behavior(daily, opened):
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    fig.suptitle('Activity and direction by sentiment')
+    for mood, color in (('Fear', FEAR_COLOR), ('Greed', GREED_COLOR)):
+        for ax, frame, column, bins in ((axes[0], daily, 'fills', np.logspace(0, 4, 40)), (axes[1], opened, 'opened_long', np.linspace(0, 1, 21))):
+            x = frame.loc[frame['sentiment'] == mood, column]
+            ax.hist(x, bins=bins, weights=np.full(len(x), 100 / len(x)), color=color, alpha=0.45, label=mood)
+    axes[0].set(xscale='log', title='Fills per day', xlabel='Fills', ylabel='% of trader-days')
+    axes[1].set(title='Share of newly opened money that is long', xlabel='0 = all short, 1 = all long', ylabel='% of trader-days')
+    for ax in axes:
+        ax.legend()
+    return fig
+
+
+def fig_consistency(daily, star):
+    fig, ax = plt.subplots(figsize=(11, 5))
+    values = [consistency(daily)['same'], consistency(daily)['later'], consistency(daily[daily['trader'] != star])['later']]
+    bars = ax.bar(['Labelled and scored\non the same days', 'Labelled first,\nscored later', f'Labelled first, scored later,\nwithout Trader {star}'],
+                  values, color=[NEUTRAL_COLOR, ACC_COLOR, ACC_COLOR], width=0.5)
+    ax.bar_label(bars, [money(v) for v in values], padding=3, color='white')
+    ax.axhline(0, color='white', lw=0.8)
+    ax.margins(y=0.12)
+    ax.set(title='Extra daily PnL of "consistent" traders on fear days', ylabel='$ per trader-day')
+    return fig
+
+
+def fig_timeseries(days):
+    fig, axes = plt.subplots(3, 1, figsize=(16, 10), sharex=True)
+    fig.suptitle('Fear/Greed index vs total trader PnL')
+    axes[0].bar(days.index, days['value'], width=1, alpha=0.8,
+                color=days['sentiment'].map({'Fear': FEAR_COLOR, 'Greed': GREED_COLOR, 'Neutral': NEUTRAL_COLOR}))
+    axes[0].set(title='Fear/Greed index', ylabel='Index')
+    total = days['total_pnl']
+    axes[1].bar(days.index, total.clip(-1e5, 1e5), width=1, color=np.where(total >= 0, GREED_COLOR, FEAR_COLOR))
+    axes[1].set(title='Total daily PnL, cut at ±$100,000', ylabel='$')
+    axes[2].plot(days.index, days['correlation'], color=ACC_COLOR, lw=1.5)
+    axes[2].axhline(0, color='white', ls='--', lw=0.8, alpha=0.4)
+    axes[2].set(title='Correlation of index and PnL over 30 active days', ylabel='Correlation')
+    return fig
+
+
+def fig_coins(trades, fg):
+    closing = trades[trades['Direction'].isin(CLOSING) & (trades['Direction'] != 'Buy')].merge(fg, on='date')
+    top = closing['Coin'].value_counts().index[:6]
+    mean = closing[closing['Coin'].isin(top)].pivot_table(index='Coin', columns='sentiment', values='Closed PnL')[['Fear', 'Greed']]
+    fig, ax = plt.subplots(figsize=(12, 5))
+    mean.plot.bar(ax=ax, color=[FEAR_COLOR, GREED_COLOR], alpha=0.85, rot=0, width=0.7)
+    ax.axhline(0, color='white', lw=0.8, alpha=0.5)
+    ax.set(title='Mean PnL per closing fill, six most traded coins', xlabel='', ylabel='$ per fill')
+    ax.legend(title='')
+    return fig
+
+
+def fig_robustness(left_out, slid):
+    fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+    fig.suptitle('Does the fear gap hold up?')
+    axes[0].bar(left_out.index, left_out, color=np.where(left_out < 0, FEAR_COLOR, ACC_COLOR))
+    axes[0].axhline(slid[0], color='white', ls='--', lw=1, label=f'Everyone: {money(slid[0])}')
+    axes[0].axhline(0, color='white', lw=0.8)
+    axes[0].set(title='Gap with one trader left out', xlabel='Trader left out', ylabel='Fear minus greed ($ per trader-day)')
+    axes[1].hist(slid[1:], bins=30, color=ACC_COLOR, alpha=0.8)
+    axes[1].axvline(slid[0], color='white', ls='--', lw=1.5, label=f'True dates: {money(slid[0])}')
+    axes[1].set(title='Gap on every wrong calendar', xlabel='Fear minus greed ($ per trader-day)', ylabel='Calendars')
+    for ax in axes:
+        ax.legend()
+    return fig
+
+
+def fig_leverage(coins):
+    fig, ax = plt.subplots(figsize=(11, 6))
+    ax.axhspan(1, 100, color=ACC_COLOR, alpha=0.12, label='What the proxy kept: 1 to 100')
+    ax.scatter(coins['price'], coins['ratio'], color=NEUTRAL_COLOR, s=50)
+    ax.legend(loc='lower right')
+    for coin in ('kPEPE', 'DOGE', 'HYPE', 'SOL', 'ETH', 'BTC'):
+        ax.annotate(coin, coins.loc[coin, ['price', 'ratio']], xytext=(0, 9), textcoords='offset points', ha='center', fontsize=9)
+    ax.set(xscale='log', yscale='log', title='The old "leverage" proxy follows the price of the coin',
+           xlabel='Median price ($)', ylabel='Median of dollars traded / coins held')
+    ax.margins(y=0.12)
+    return fig
+
+
+# ══ RUN ══════════════════════════════════════════════════════════════════════
+
+def analyse(folder=HERE):
+    trades, fg = load(folder)
+    daily = daily_table(trades, fg)
+    opened = opened_long(trades, fg, daily)
+    left_out = without_each(daily)
+    return {
+        'trades': trades, 'fg': fg, 'daily': daily, 'opened': opened, 'table': summarise(daily, opened),
+        'left_out': left_out, 'star': int(left_out.idxmin()), 'slid': wrong_dates(daily), 'opened_slid': wrong_dates(opened, 'opened_long'),
+        'each': per_trader(daily), 'range': resample_traders(daily), 'coins': leverage_proxy(trades), 'days': rolling_correlation(daily),
+    }
+
+
+def as_big(slid):
+    """How many wrong calendars give a gap at least as big as the true one, in either direction."""
+    return int((np.abs(slid[1:]) >= abs(slid[0])).sum()), len(slid) - 1
+
+
+def report(r):
+    daily, star = r['daily'], r['star']
+    fear, greed = (daily.loc[daily['sentiment'] == m, 'daily_pnl'] for m in ('Fear', 'Greed'))
+    p = stats.mannwhitneyu(fear, greed, alternative='two-sided').pvalue
+    moods = daily.groupby('date')['sentiment'].first().value_counts()
+    better = int((r['each']['Fear'] > r['each']['Greed']).sum())
+    steady, steady_without = consistency(daily), consistency(daily[daily['trader'] != star])
+    moved = (r['trades']['date'] != trade_dates(r['trades'], utc=True)).mean()
+    correlation = r['days']['correlation']
+    held = without_each(r['opened'], 'opened_long')
+    print(f"""DATA
+  {len(r['trades']):,} fills, {daily['trader'].nunique()} accounts, {len(daily):,} trader-days
+  {daily['date'].nunique()} days with trades and an index reading: {moods['Fear']} fear, {moods['Greed']} greed, {moods['Neutral']} neutral
+  {daily['date'].min():%Y-%m-%d} to {daily['date'].max():%Y-%m-%d}, Indian time ({moved:.0%} of fills fall on another date in UTC)
+
+FEAR vs GREED
+{r['table'].T.to_string(float_format=lambda v: f'{v:,.3f}')}
+  Mann-Whitney U: p = {p:.2f}
+
+DOES THE GAP HOLD UP?
+  Fear minus greed, everyone        {money(gap(daily))}
+  Without Trader {star}                 {money(r['left_out'][star])}  (the only one whose removal flips it: {(r['left_out'] < 0).sum() == 1})
+  95% range, resampling traders     {money(r['range'][0])} to {money(r['range'][1])}
+  Traders better on fear days       {better} of {len(r['each'])}
+  Wrong calendars with as big a gap {as_big(r['slid'])[0]} of {as_big(r['slid'])[1]}
+
+CONSISTENT TRADERS, EXTRA PnL ON FEAR DAYS
+  Labelled and scored on same days  {money(steady['same'])}
+  Labelled first, scored later      {money(steady['later'])}  (without Trader {star}: {money(steady_without['later'])})
+
+DIRECTION OF NEW POSITIONS
+  Fear minus greed                  {100 * r['opened_slid'][0]:+.1f} points  (leaving out one trader: {100 * held.min():+.1f} to {100 * held.max():+.1f})
+  Wrong calendars with as big a gap {as_big(r['opened_slid'])[0]} of {as_big(r['opened_slid'])[1]}
+
+OLD LEVERAGE PROXY
+  Coins sitting at its minimum of 1 {(r['coins']['proxy'] == 1).sum()} of {len(r['coins'])}
+  Rank correlation with coin price  {r['coins']['price'].corr(r['coins']['ratio'], method='spearman'):.2f}  (before limiting it to 1-100)
+
+INDEX AND TOTAL PnL, 30-DAY CORRELATION
+  {correlation.min():+.2f} to {correlation.max():+.2f}""")
+
+
+def charts(r):
+    return {
+        'fig1_fear_vs_greed_overview': fig_overview(r['table']),
+        'fig2_pnl_distributions': fig_distributions(r['daily']),
+        'fig3_behavior_by_sentiment': fig_behavior(r['daily'], r['opened']),
+        'fig4_segmentation': fig_consistency(r['daily'], r['star']),
+        'fig5_timeseries': fig_timeseries(r['days']),
+        'fig6_coin_sentiment': fig_coins(r['trades'], r['fg']),
+        'fig7_robustness': fig_robustness(r['left_out'], r['slid']),
+        'fig8_leverage_proxy': fig_leverage(r['coins']),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Trader performance vs market sentiment')
+    parser.add_argument('--out', type=Path, default=HERE, help='folder for the charts')
+    out = parser.parse_args().out
+    out.mkdir(parents=True, exist_ok=True)
+    matplotlib.use('Agg')
+    results = analyse()
+    report(results)
+    with plt.rc_context(STYLE):
+        for name, fig in charts(results).items():
+            fig.tight_layout()
+            fig.savefig(out / f'{name}.png', dpi=130)
+            plt.close(fig)
+    print(f'\nCharts saved to {out}')
+
+
+if __name__ == '__main__':
+    main()

@@ -39,7 +39,7 @@ opened = opening.groupby(["who", "day"])[["long", "usd"]].sum().query("usd > 0")
 opened = (opened.long / opened.usd).reset_index(name="share")
 opened["mood"], opened["n"] = opened.day.map(mood), opened.who.map(number)
 
-# The "leverage" column in analysis.py, by coin
+# The "leverage" proxy from the first version of analysis.py, by coin
 proxied = closing[(closing.held != 0) & (closing.usd > 0)].copy()
 proxied["proxy"] = (proxied.usd / proxied.held.abs()).clip(1, 100)
 coins = proxied.groupby("coin").agg(price=("price", "median"), proxy=("proxy", "median"), fills=("price", "size")).query("fills >= 300").sort_values("price")

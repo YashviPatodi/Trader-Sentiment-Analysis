@@ -43,7 +43,7 @@ function steady(byTrader) {
 
 /**
  * How much more "consistent" traders make on fear days. `same` labels and scores them on the same
- * days, as analysis.py does. `later` labels them on their first half and scores the second.
+ * days, as the first version of the analysis did. `later` labels them on their first half and scores the second.
  */
 export function consistency({rows, mood}) {
   const all = [];

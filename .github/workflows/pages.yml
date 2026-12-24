@@ -1,10 +1,10 @@
 name: Website
-# Rebuilds the daily table from the two CSV files, checks the browser engine
-# against pandas, then publishes site/ to GitHub Pages.
+# Tests the analysis, rebuilds the daily table from the two CSV files, checks the
+# browser engine against pandas, then publishes site/ to GitHub Pages.
 on:
   push:
     branches: [main]
-    paths: ['site/**', '*.csv', '.github/workflows/pages.yml']
+    paths: ['site/**', 'tests/**', '*.csv', '*.py', 'README.md', 'requirements.txt', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,7 +29,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: site/package-lock.json
-      - run: pip install numpy==2.2.6 pandas==2.3.1
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
       - run: npm ci
         working-directory: site
       - run: npm run data

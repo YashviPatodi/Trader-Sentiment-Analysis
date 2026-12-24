@@ -5,90 +5,114 @@
 by one, line the moods up with the wrong dates, and see which findings hold. The site is in `site/` and
 recomputes the results in JavaScript, tested against pandas.
 
+**Question:** do crypto traders make more money when the market is fearful?
+
+**Answer:** on average fear days earned $1,452 more per trader, but this data can't show that fear is the reason.
+One trader out of 32 produces the whole gap. Leave them out and greed days lead by $274.
+
 ---
 
 ## Setup & Run
 
+Both datasets are in this repository, so it runs as cloned:
+
 ```bash
-pip install pandas numpy matplotlib seaborn scipy nbformat
+pip install -r requirements.txt
+python analysis.py                # prints every number below and redraws the charts
 
-# Place datasets in the same directory:
-#   fear_greed_index.csv
-#   historical_data.csv
-
+pip install notebook pytest       # optional
 jupyter notebook Primetrade_Sentiment_Analysis.ipynb
-# or: python analysis.py
+python -m pytest tests
 ```
 
 ---
 
 ## Methodology
 
-**Data:** 211,224 Hyperliquid trade records across 32 accounts (Dec 2023 – May 2025) merged with 2,644 daily Fear/Greed index readings. Overlap: 479 days.
+**Data:** 211,224 fills on Hyperliquid from 32 accounts, and 2,644 daily Fear/Greed index readings. They overlap on
+**440 days** (14 Dec 2023 – 1 May 2025): 96 fear, 282 greed and 62 neutral.
 
-**Preparation:**
-- Parsed `Timestamp IST` (dd-mm-yyyy HH:MM) to daily UTC dates
-- Collapsed `Extreme Fear → Fear`, `Extreme Greed → Greed` for binary sentiment regime analysis
-- Filtered to closing trades only (Direction ∈ {Close Long, Close Short, Sell, Buy, Short>Long, Long>Short}) to isolate realised PnL
-- Derived `leverage_proxy = Size USD / |Start Position|` (no explicit leverage column in raw data)
-- Aggregated per (Account × Day): `daily_pnl`, `win_rate`, `trade_count`, `avg_size`, `avg_leverage`, `long_ratio`
-- Joined on date → 1,865 account-day observations
+- **Dates** are Indian time, as in the `Timestamp IST` column. The index runs on UTC, which puts 25% of fills on another date. In UTC the gap is $950 instead of $1,452, and the conclusion is the same.
+- **Sentiment:** `Extreme Fear` counts as Fear and `Extreme Greed` as Greed.
+- **PnL** is realised profit before fees, summed per trader per day over closing and spot fills. That gives 1,865 trader-days.
+- **Win rate** is the share of fills that made a profit. Spot purchases are left out because they can't book a profit or a loss.
+- **Direction** is the share of the money in *newly opened* positions that bet on a rise. Counting buys doesn't work, since closing a short is also a buy.
+- **Consistency** is mean PnL ÷ its standard deviation, split at the median. Traders are labelled on the first half of their days and scored on the second.
+- **Leverage** isn't analysed. The data has no margin or leverage column, and it can't be worked out from the others.
 
-**Segmentation:**
-- **Leverage tiers:** Tertile split (Low ≤ 10.4×, Mid ≤ 26.1×, High > 26.1×)
-- **Trade frequency:** Median split (Frequent ≥ 45.8 trades/day)
-- **Consistency:** Sharpe proxy = mean_pnl / std_pnl; median split
+Traders are numbered in the order they first appear.
 
 ---
 
 ## Key Findings
 
-| Metric | Fear | Greed | Δ |
+| Per trader per day | Fear | Greed | Δ |
 |---|---|---|---|
-| Mean Daily PnL | $6,575 | $5,123 | +$1,452 |
-| Median Daily PnL | $472 | $626 | -$154 |
-| PnL Std Dev | $35,037 | $32,402 | +$2,635 |
-| Win Rate | 72.1% | 70.0% | +2.1pp |
-| Avg Trades/Day | 71.1 | 59.5 | +11.6 |
-| Avg Leverage | 25.9× | 23.9× | +2× |
-| Long Ratio | 0.477 | 0.493 | -0.016 |
+| Mean PnL | $6,575 | $5,123 | +$1,452 |
+| Median PnL | $472 | $626 | -$154 |
+| PnL standard deviation | $35,037 | $32,402 | +$2,635 |
+| Win rate | 84.0% | 84.4% | -0.4 pts |
+| Fills | 71.1 | 59.5 | +11.6 |
+| New money opened long | 58.8% | 49.5% | +9.3 pts |
 
-**Mann-Whitney U test (PnL Fear vs Greed): p = 0.20 → not statistically significant at α=0.05**  
-The difference in *mean* PnL is driven by a small number of large wins; the *distribution* is not reliably different — sentiment is a risk-conditioning signal, not a direct PnL predictor.
+### 1. The fear gap comes from one trader
+Without Trader 14 the gap goes from +$1,452 to **-$274**. No other single trader changes its sign. Only 11 of the 31
+traders who traded in both moods did better on fear days, and the median day favours greed.
 
-### Insight 1 — High-Leverage Traders Profit More on Fear Days (Counterintuitive)
-High-leverage accounts earn **$14,958/day on Fear vs $3,640 on Greed**, with win rate stable at 83.6% in both. Fear days produce sharp, high-velocity moves; precise high-conviction traders exploit these while the market panics. Risk: tail losses on wrong-side high-leverage trades are catastrophic.
+### 2. The gap could easily be chance
+- **Mann-Whitney U:** p = 0.20. It treats every trader-day as independent, which they aren’t, so even this flatters the result.
+- **Wrong dates:** sliding the moods along to the wrong days gives a gap at least this big on 312 of 439 tries.
+- **Different traders:** resampling the 32 traders gives a 95% range of about -$3,800 to +$8,100.
 
-### Insight 2 — Mid-Leverage Is the Worst Regime
-Mid-leverage traders earn only $1,687/day on Fear and $4,986 on Greed — the worst in both regimes. Enough leverage to amplify losses, not enough to capture large moves. The leverage distribution is bimodal in effectiveness.
+These tests can't rule out a real effect either. The data is too noisy to tell.
 
-### Insight 3 — Consistent Traders Outperform by $17,981/Day on Fear Days
-Consistent (high Sharpe) traders: $19,418/day on Fear. Inconsistent: $1,438/day. Fear punishes reactive overtrading; discipline and pre-planned execution dominate in uncertain regimes.
+### 3. "Consistent" traders have no proven edge on fear days
+Labelled and scored on the same days, they lead by $17,981, but that gap is built in: they were picked for their
+profits. Labelled first and scored later, they trail by $375. Without Trader 14 they lead by $3,323, so one trader
+decides this answer too.
 
-### Insight 4 — Traders Don't Adjust Long Bias (Behavioural Failure)
-Long ratio = 0.477 (Fear) vs 0.493 (Greed) — essentially unchanged. Traders maintain near-50% long exposure during Fear without systematic hedging, creating directional exposure when downward pressure peaks.
+### 4. Traders may lean long in fear
+On an average fear day 58.8% of new money bets on a rise, against 49.5% on greed days. That holds whichever trader is
+left out (+7.2 to +11.8 points), but 84 of 449 wrong calendars show a difference as big. Worth testing on more data.
 
-### Insight 5 — Rolling Sentiment-PnL Correlation Is Unstable (−0.4 to +0.6)
-Sentiment alone cannot predict PnL direction. It functions as a **regime-conditioning variable** for risk management parameters, not as a directional signal.
+### 5. The index doesn't track total PnL
+Their 30-day correlation wanders between -0.50 and +0.72.
 
 ---
 
-## Strategy Recommendations
+## Strategy Rules: not ready to trade
 
-### Rule 1 — Sentiment-Gated Leverage Cap
-> **IF** F/G Index < 40 (Fear) **THEN** cap leverage at ≤ 5× on all new positions
+None of the rules this analysis set out to support has enough evidence behind it. Each one is a question for better data.
 
-Eliminates the mid-leverage trap. Forces binary choice: low-risk passive OR high-conviction active. Reduces tail risk on Fear days where PnL volatility is 8% higher.
+| Idea | What is missing |
+|---|---|
+| Cap leverage when the index is low | Real leverage or margin for each position |
+| Hedge long exposure on fear days | Whether the lean to longs is real, and whether it costs money. Neither is shown here |
+| Trade less on fear days if inconsistent | A consistency label that predicts later results, and a test of whether trading less helps |
 
-### Rule 2 — Systematic Short Hedge on Fear Days  
-> **IF** Fear day AND portfolio long_ratio > 0.55 **THEN** open short hedge → target net exposure ≤ 50%
+A fair test would fix the rule in advance and try it on traders and dates that played no part in choosing it.
 
-Neutralises the persistent long bias that traders fail to adjust themselves. Does not require directional prediction — purely a risk neutralisation overlay.
+---
 
-### Rule 3 — Frequency Gate for Inconsistent Traders
-> **IF** account Sharpe < cohort median AND Fear day **THEN** reduce daily signals by ≥ 50%; require higher signal confidence
+## Limits
 
-Inconsistent traders capture only 7.4% of the PnL that consistent traders do on Fear days. The mechanism is overtrading under uncertainty. Fewer, higher-conviction trades preserve capital during the highest-volatility regime.
+- **32 accounts, mostly profitable** (29 of 32), so they aren't typical traders.
+- **Fear came in clumps.** 54 of the 96 fear days fall between February and April 2025, so there are far fewer than 96 separate tests.
+- **Same-day association only.** Nothing here predicts the next day.
+- **A fill is not a trade.** One order can be filled in several pieces, and each piece counts.
+
+---
+
+## What changed from the first version
+
+| First version | Problem | Now |
+|---|---|---|
+| "High-leverage traders profit more on fear days", "mid-leverage is the worst" | The proxy divided dollars by a number of coins, so it followed the coin's price (rank correlation 0.92) | Removed. `fig8` shows why |
+| "Consistent traders outperform by $17,981/day" | Labelled and scored on the same profits | Labelled first, scored later |
+| "Traders don't adjust long bias" | Counted every closing buy as a long | Uses newly opened positions |
+| Win rates of 72.1% and 70.0% | Included spot purchases, which can never win | 84.0% and 84.4% |
+| 479 overlapping days, dates in UTC | Neither matched the code | 440 days, Indian time |
+| Correlation between -0.4 and +0.6 | Understated the range | -0.50 to +0.72 |
 
 ---
 
@@ -96,10 +120,11 @@ Inconsistent traders capture only 7.4% of the PnL that consistent traders do on 
 
 | File | Content |
 |---|---|
-| `fig1_fear_vs_greed_overview.png` | 6-metric bar chart comparison |
-| `fig2_pnl_distributions.png` | PnL histogram Fear vs Greed |
-| `fig3_behavior_by_sentiment.png` | Trade frequency + long ratio KDE |
-| `fig4_segmentation.png` | 6-panel segmentation grid |
-| `fig5_timeseries.png` | F/G index + PnL + rolling correlation |
-| `fig6_coin_sentiment.png` | Per-coin PnL by sentiment |
-| `fig7_strategy_matrix.png` | Strategy rules table |
+| `fig1_fear_vs_greed_overview.png` | The six measures in the table above |
+| `fig2_pnl_distributions.png` | Daily PnL on fear and greed days |
+| `fig3_behavior_by_sentiment.png` | Fills per day and direction of new positions |
+| `fig4_segmentation.png` | Consistent traders, labelled unfairly and fairly |
+| `fig5_timeseries.png` | Index, total PnL and their rolling correlation |
+| `fig6_coin_sentiment.png` | Mean PnL per fill for the six most traded coins (`@107` is a spot pair) |
+| `fig7_robustness.png` | The gap without each trader, and on every wrong calendar |
+| `fig8_leverage_proxy.png` | Why the old leverage proxy was really the coin's price |
