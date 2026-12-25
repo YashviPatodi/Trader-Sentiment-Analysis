@@ -5,7 +5,6 @@ import {TopNav, TopNavHeading, TopNavItem} from '@astryxdesign/core/TopNav';
 import Hunt from './sections/Hunt.jsx';
 import Each from './sections/Each.jsx';
 import Slide from './sections/Slide.jsx';
-import Broken from './sections/Broken.jsx';
 import {Footer} from './sections/Footer.jsx';
 
 export const REPO = 'https://github.com/YashviPatodi/Trader-Sentiment-Analysis';
@@ -55,7 +54,6 @@ export default function App() {
       <TopNavItem label="Find the trader" href="#hunt" />
       <TopNavItem label="One by one" href="#each" />
       <TopNavItem label="Wrong dates" href="#slide" />
-      <TopNavItem label="Corrections" href="#broken" />
     </TopNav>
   );
   const state = {data, failed, onRetry: load};
@@ -65,7 +63,6 @@ export default function App() {
         <Hunt {...state} />
         <Each {...state} />
         <Slide {...state} />
-        <Broken {...state} />
       </AppShell>
       <Footer />
     </>
